@@ -1,0 +1,59 @@
+# Home Assistant package: posts finished Bambu prints to PrintShare.
+# Requires the ha-bambulab integration (https://github.com/greghesp/ha-bambulab).
+#
+# 1. Save this file as /config/packages/printshare.yaml, and enable packages in configuration.yaml:
+#      homeassistant:
+#        packages: !include_dir_named packages
+# 2. In secrets.yaml, add the webhook address and your token (PrintShare > Profile > Connect Printer).
+#    Keep the token out of the address: Home Assistant writes the address to its log when a call fails.
+#      printshare_webhook: "https://prints.example.com/v1/ingest/webhook"
+#      printshare_token: "ing_..."
+#    Use an https:// address, so that the token is not sent unencrypted.
+# 3. Below, replace "my_printer" with your printer's entity prefix, and set printer_name and ha_url.
+# 4. Restart Home Assistant.
+#
+# The picture is fetched by the PrintShare server from ha_url, so the server must be able to reach
+# it. For a LAN address, also set INGEST_ALLOW_PRIVATE_URLS=true on the server. Without a
+# reachable picture the print is still posted, just without a photo.
+
+rest_command:
+  printshare_post:
+    url: !secret printshare_webhook
+    method: POST
+    headers:
+      X-Ingest-Token: !secret printshare_token
+    content_type: "application/json"
+    timeout: 30
+    payload: "{{ payload | to_json }}"
+
+automation:
+  - id: printshare_print_finished
+    alias: "PrintShare: post finished print"
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: bambu_lab_event
+        event_data:
+          type: event_print_finished
+          # With several printers, add `device_id: ...` here and copy this automation for each one.
+    actions:
+      - variables:
+          printer_name: "Bambu Lab P1S"
+          ha_url: "http://homeassistant.local:8123"
+          started: "{{ as_datetime(states('sensor.my_printer_start_time'), none) }}"
+          # Use image.my_printer_print_snapshot (if you have it) for a camera photo instead of the plate render.
+          picture: "{{ state_attr('image.my_printer_cover_image', 'entity_picture') }}"
+      - action: rest_command.printshare_post
+        data:
+          payload:
+            event: "print_finished"
+            # Lets PrintShare recognise a repeated delivery. Left empty when the start time is unknown.
+            eventId: >-
+              {{ 'ha:my_printer:' ~ as_timestamp(started) | int ~ ':' ~ states('sensor.my_printer_task_name')
+                 if as_datetime(started, none) else '' }}
+            printName: "{{ states('sensor.my_printer_task_name') }}"
+            printer: "{{ printer_name }}"
+            weightGrams: "{{ states('sensor.my_printer_print_weight') }}"
+            durationSeconds: >-
+              {{ (now() - as_datetime(started)).total_seconds() | round if as_datetime(started, none) else '' }}
+            imageUrl: "{{ ha_url ~ picture if picture and picture != 'None' else '' }}"
